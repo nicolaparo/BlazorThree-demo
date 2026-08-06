@@ -140,7 +140,11 @@ function pickElement(state, event) {
     for (const hit of intersections) {
         const meta = readPickMeta(hit.object);
         if (meta) {
-            return meta;
+            return {
+                id: meta.id,
+                type: meta.type,
+                faceIndex: Number.isInteger(hit.faceIndex) ? hit.faceIndex : null
+            };
         }
     }
 
@@ -152,7 +156,7 @@ function emitDotNetMouseEvent(state, methodName, meta) {
         return;
     }
 
-    state.dotNetRef.invokeMethodAsync(methodName, meta.id, meta.type).catch(() => {
+    state.dotNetRef.invokeMethodAsync(methodName, meta.id, meta.type, meta.faceIndex ?? null).catch(() => {
         // Ignore callback errors during teardown and reconnects.
     });
 }
@@ -278,6 +282,32 @@ function configureInteractionTargets(state, targets) {
 
 function render(state) {
     state.renderer.render(state.scene, state.camera);
+}
+
+function resizeScene(state, force = false) {
+    const width = state.hostElement.clientWidth || 1;
+    const height = state.hostElement.clientHeight || 1;
+
+    if (!force && state.viewportWidth === width && state.viewportHeight === height) {
+        return;
+    }
+
+    state.viewportWidth = width;
+    state.viewportHeight = height;
+
+    if (state.camera) {
+        state.camera.aspect = width / height;
+        state.camera.updateProjectionMatrix();
+    }
+
+    state.renderer.setSize(width, height);
+    applyBackgroundTextureSizing(state, width, height);
+
+    if (state.orbitControls) {
+        state.orbitControls.update();
+    }
+
+    render(state);
 }
 
 function emitAnimationEvent(state, phase, payload) {
@@ -505,11 +535,14 @@ export function initScene(hostElement, options, dotNetRef) {
         cameraChannels: [],
         cameraLookAtTarget: null,
         frameHandle: 0,
+        viewportWidth: 0,
+        viewportHeight: 0,
         resizeObserver: null,
         dotNetRef,
         handlePointerMove: null,
         handlePointerLeave: null,
         handlePointerClick: null,
+        handleWindowResize: null,
         pointerHoverAttached: false,
         pointerClickAttached: false
     };
@@ -530,6 +563,9 @@ export function initScene(hostElement, options, dotNetRef) {
     state.handlePointerMove = event => handlePointerMove(state, event);
     state.handlePointerLeave = () => clearHover(state);
     state.handlePointerClick = event => handlePointerClick(state, event);
+    state.handleWindowResize = () => resizeScene(state);
+
+    window.addEventListener("resize", state.handleWindowResize);
 
     const animate = () => {
         state.frameHandle = requestAnimationFrame(animate);
@@ -573,19 +609,11 @@ export function initScene(hostElement, options, dotNetRef) {
     };
 
     state.resizeObserver = new ResizeObserver(() => {
-        const width = hostElement.clientWidth || 1;
-        const height = hostElement.clientHeight || 1;
-        state.camera.aspect = width / height;
-        state.camera.updateProjectionMatrix();
-        state.renderer.setSize(width, height);
-        applyBackgroundTextureSizing(state, width, height);
-        if (state.orbitControls) {
-            state.orbitControls.update();
-        }
-        render(state);
+        resizeScene(state);
     });
 
     state.resizeObserver.observe(hostElement);
+    resizeScene(state, true);
     animate();
 
     scenes.set(sceneId, state);
@@ -697,6 +725,9 @@ export function disposeScene(sceneId) {
 
     cancelAnimationFrame(state.frameHandle);
     state.resizeObserver?.disconnect();
+    if (state.handleWindowResize) {
+        window.removeEventListener("resize", state.handleWindowResize);
+    }
     clearHover(state);
 
     const canvas = state.renderer.domElement;

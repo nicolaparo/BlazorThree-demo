@@ -71,6 +71,7 @@ const compactAliases = Object.freeze({
     p: "pk",
     parentId: "pi",
     pathPoints: "pp",
+    pixelatedTexture: "px",
     phiLength: "pl",
     phiSegments: "pg",
     phiStart: "ps",

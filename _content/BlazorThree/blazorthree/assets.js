@@ -230,6 +230,26 @@ function readVector3Array(rawPoints, fallback) {
     return fallbackResult;
 }
 
+function readNumberArray(rawValues, fallback = []) {
+    if (!Array.isArray(rawValues)) {
+        return fallback.slice();
+    }
+
+    const values = [];
+    for (const rawValue of rawValues) {
+        const parsed = Number(rawValue);
+        if (Number.isFinite(parsed)) {
+            values.push(parsed);
+        }
+    }
+
+    if (values.length > 0) {
+        return values;
+    }
+
+    return fallback.slice();
+}
+
 function readShapeFromPoints(rawPoints) {
     const fallback = [-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5];
     const points = readVector2Array(rawPoints, fallback);
@@ -389,6 +409,50 @@ function buildGeometryFromDefinition(geometryState, tau) {
                 value(geometryState, "closed", "Closed", false)
             );
         }
+        case "buffer": {
+            const fallbackPositions = [-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0];
+            let positions = readNumberArray(value(geometryState, "positions", "Positions", null), fallbackPositions);
+
+            if (positions.length < 9 || positions.length % 3 !== 0) {
+                positions = fallbackPositions;
+            }
+
+            const vertexCount = positions.length / 3;
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+
+            let hasNormals = false;
+            const normals = readNumberArray(value(geometryState, "normals", "Normals", null), []);
+            if (normals.length === positions.length) {
+                geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+                hasNormals = true;
+            }
+
+            const uvs = readNumberArray(value(geometryState, "uvs", "Uvs", null), []);
+            if (uvs.length === vertexCount * 2) {
+                geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+            }
+
+            const rawIndices = value(geometryState, "indices", "Indices", null);
+            if (Array.isArray(rawIndices)) {
+                const indices = rawIndices
+                    .map(item => Number(item))
+                    .filter(index => Number.isInteger(index) && index >= 0 && index < vertexCount);
+
+                if (indices.length >= 3) {
+                    geometry.setIndex(indices);
+                }
+            }
+
+            const computeVertexNormals = value(geometryState, "computeVertexNormals", "ComputeVertexNormals", true);
+            if (!hasNormals && computeVertexNormals) {
+                geometry.computeVertexNormals();
+            }
+
+            geometry.computeBoundingBox();
+            geometry.computeBoundingSphere();
+            return geometry;
+        }
         case "edges": {
             const source = value(geometryState, "source", "Source", {});
             const sourceGeometry = buildGeometryFromDefinition(source, tau);
@@ -461,17 +525,28 @@ export function buildGeometry(meshState) {
     return buildGeometryFromDefinition(geometryState, tau);
 }
 
-function resolveTexture(state, textureUrl) {
+function resolveTexture(state, textureUrl, options = {}) {
     if (!textureUrl) {
         return null;
     }
 
-    if (state.textureCache.has(textureUrl)) {
-        return state.textureCache.get(textureUrl);
+    const pixelated = !!options.pixelated;
+    const cacheKey = `${textureUrl}|px:${pixelated ? 1 : 0}`;
+
+    if (state.textureCache.has(cacheKey)) {
+        return state.textureCache.get(cacheKey);
     }
 
     const texture = state.textureLoader.load(textureUrl);
-    state.textureCache.set(textureUrl, texture);
+
+    if (pixelated) {
+        texture.magFilter = THREE.NearestFilter;
+        texture.minFilter = THREE.NearestFilter;
+        texture.generateMipmaps = false;
+        texture.needsUpdate = true;
+    }
+
+    state.textureCache.set(cacheKey, texture);
     return texture;
 }
 
@@ -484,6 +559,12 @@ function applyTexture(material, slot, texture) {
     material.needsUpdate = true;
 }
 
+function readTextureOptions(materialState) {
+    return {
+        pixelated: value(materialState, "pixelatedTexture", "PixelatedTexture", false)
+    };
+}
+
 const materialBuilders = Object.freeze({
     meshBasic(state, materialState) {
         const material = new THREE.MeshBasicMaterial({
@@ -491,7 +572,8 @@ const materialBuilders = Object.freeze({
             wireframe: value(materialState, "wireframe", "Wireframe", false)
         });
 
-        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null)));
+        const textureOptions = readTextureOptions(materialState);
+        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null), textureOptions));
         return material;
     },
     meshLambert(state, materialState) {
@@ -500,7 +582,8 @@ const materialBuilders = Object.freeze({
             emissive: value(materialState, "emissive", "Emissive", "#000000")
         });
 
-        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null)));
+        const textureOptions = readTextureOptions(materialState);
+        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null), textureOptions));
         return material;
     },
     meshMatcap(state, materialState) {
@@ -508,7 +591,8 @@ const materialBuilders = Object.freeze({
             color: value(materialState, "color", "Color", "#ffffff")
         });
 
-        applyTexture(material, "matcap", resolveTexture(state, value(materialState, "matcapUrl", "MatcapUrl", null)));
+        const textureOptions = readTextureOptions(materialState);
+        applyTexture(material, "matcap", resolveTexture(state, value(materialState, "matcapUrl", "MatcapUrl", null), textureOptions));
         return material;
     },
     meshNormal(state, materialState) {
@@ -525,7 +609,8 @@ const materialBuilders = Object.freeze({
             shininess: value(materialState, "shininess", "Shininess", 30)
         });
 
-        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null)));
+        const textureOptions = readTextureOptions(materialState);
+        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null), textureOptions));
         return material;
     },
     meshPhysical(state, materialState) {
@@ -540,7 +625,8 @@ const materialBuilders = Object.freeze({
             reflectivity: value(materialState, "reflectivity", "Reflectivity", 0.5)
         });
 
-        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null)));
+        const textureOptions = readTextureOptions(materialState);
+        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null), textureOptions));
         return material;
     },
     meshStandard(state, materialState) {
@@ -551,7 +637,8 @@ const materialBuilders = Object.freeze({
             side: value(materialState, "doubleSided", "DoubleSided", false) ? THREE.DoubleSide : THREE.FrontSide
         });
 
-        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null)));
+        const textureOptions = readTextureOptions(materialState);
+        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null), textureOptions));
         return material;
     },
     meshToon(state, materialState) {
@@ -559,8 +646,9 @@ const materialBuilders = Object.freeze({
             color: value(materialState, "color", "Color", "#00a2ff")
         });
 
-        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null)));
-        applyTexture(material, "gradientMap", resolveTexture(state, value(materialState, "gradientMapUrl", "GradientMapUrl", null)));
+        const textureOptions = readTextureOptions(materialState);
+        applyTexture(material, "map", resolveTexture(state, value(materialState, "textureUrl", "TextureUrl", null), textureOptions));
+        applyTexture(material, "gradientMap", resolveTexture(state, value(materialState, "gradientMapUrl", "GradientMapUrl", null), textureOptions));
         return material;
     }
 });
